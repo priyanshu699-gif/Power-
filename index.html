@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>राधा</title>
+<style>
+  :root{
+    --gold: #ffd54f;
+    --rose: #ff8fb3;
+    --lavender: #c9a6ff;
+    --text-light: #f5ecff;
+  }
+
+  *{ margin:0; padding:0; box-sizing:border-box; }
+
+  html, body{
+    width:100%; height:100%;
+    background:#05030d;
+    overflow:hidden;
+    touch-action:none;
+    -webkit-user-select:none;
+    user-select:none;
+    font-family: 'Segoe UI', Roboto, 'Noto Sans Devanagari', sans-serif;
+  }
+
+  #radha-canvas{
+    position:fixed;
+    inset:0;
+    display:block;
+    width:100%;
+    height:100%;
+  }
+
+  /* ---------- Tap-to-begin overlay ---------- */
+  .overlay{
+    position:fixed; inset:0; z-index:20;
+    display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(circle at 50% 40%, rgba(45,20,80,0.85), rgba(2,1,8,0.97));
+    transition:opacity 0.9s ease, visibility 0.9s ease;
+  }
+  .overlay.hidden{ opacity:0; visibility:hidden; pointer-events:none; }
+
+  .overlay-inner{ position:relative; text-align:center; padding:0 24px; }
+
+  .overlay-glow{
+    position:absolute;
+    width:240px; height:240px;
+    left:50%; top:38%;
+    transform:translate(-50%,-50%);
+    background:radial-gradient(circle, rgba(255,213,79,0.35), rgba(255,143,179,0.12) 55%, transparent 75%);
+    filter:blur(20px);
+    z-index:-1;
+  }
+
+  .overlay-title{
+    font-size:clamp(48px, 16vw, 96px);
+    color:var(--gold);
+    text-shadow:0 0 18px rgba(255,213,79,0.65), 0 0 40px rgba(255,143,179,0.35);
+    letter-spacing:2px;
+    margin-bottom:18px;
+    animation:pulseGlow 2.6s ease-in-out infinite;
+  }
+
+  .overlay-subtitle{
+    font-size:clamp(12px, 3.4vw, 15px);
+    color:var(--text-light);
+    opacity:0.75;
+    letter-spacing:3px;
+    text-transform:uppercase;
+  }
+
+  @keyframes pulseGlow{
+    0%, 100%{ text-shadow:0 0 14px rgba(255,213,79,.55), 0 0 34px rgba(255,143,179,.30); }
+    50%{ text-shadow:0 0 26px rgba(255,213,79,.85), 0 0 54px rgba(255,143,179,.50); }
+  }
+
+  /* ---------- Mute toggle ---------- */
+  .mute-btn{
+    position:fixed;
+    top:max(16px, env(safe-area-inset-top));
+    right:16px;
+    z-index:25;
+    width:46px; height:46px;
+    border-radius:50%;
+    border:1px solid rgba(255,255,255,0.18);
+    background:rgba(20,10,40,0.55);
+    backdrop-filter:blur(6px);
+    color:#f5ecff;
+    font-size:20px;
+    display:flex; align-items:center; justify-content:center;
+    transition:opacity .5s ease, transform .2s ease;
+    opacity:0;
+  }
+  .mute-btn.visible{ opacity:1; }
+  .mute-btn:active{ transform:scale(0.92); }
+
+  /* ---------- Debug FPS readout (off by default, see CONFIG.debug) ---------- */
+  .fps-counter{
+    position:fixed; top:8px; left:8px; z-index:25;
+    font:11px monospace; color:#9f9; background:rgba(0,0,0,.4);
+    padding:2px 6px; border-radius:4px;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="radha-canvas"></canvas>
+
+<div id="start-overlay" class="overlay">
+  <div class="overlay-inner">
+    <div class="overlay-glow"></div>
+    <p class="overlay-title">राधा</p>
+    <p class="overlay-subtitle">Tap to Begin · स्पर्श करें</p>
+  </div>
+</div>
+
+<button id="mute-toggle" class="mute-btn" aria-label="Toggle music" hidden>
+  <span id="mute-icon">🔊</span>
+</button>
+
+<div id="fps-counter" class="fps-counter" hidden>FPS: --</div>
+
+<!--
+  Two identical <audio> elements are used (not one), so the AudioManager
+  below can crossfade between them at the loop seam instead of relying on
+  the native `loop` attribute, which almost always produces an audible
+  click/gap. Drop your music file at: audio/radha-theme.mp3
+  (relative to this HTML file once packaged into the Cordova www/ folder).
+-->
+<audio id="audio-a" preload="auto" src="audio/radha-theme.mp3"></audio>
+<audio id="audio-b" preload="auto" src="audio/radha-theme.mp3"></audio>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   RADHA PARTICLE INTRO ANIMATION
+   ---------------------------------------------------------------------
+   A self-contained HTML5 Canvas animation built for an Android app
+   intro screen (Cordova WebView, no network calls, no external assets
+   besides the local audio file referenced above).
+
+   Sequence:
+     1. User taps the overlay (required for mobile audio autoplay).
+     2. Tiny glowing particles stream in from the top-right, falling
+        down and drifting left with light turbulence.
+     3. Each particle is steered toward one pixel of a large sampled
+        "राधा" glyph until the whole word is built from particles.
+     4. Once assembled, the word breathes gently and sparkles at random.
+
+   File structure:
+     1. CONFIG                - all tunable numbers in one place
+     2. Util                  - small math/random helpers
+     3. Storage                - safe localStorage wrapper (falls back
+                                  to an in-memory object if storage is
+                                  unavailable, e.g. inside a sandboxed
+                                  preview)
+     4. detectPerformanceTier  - scales particle/star counts to device
+     5. Star                   - background starfield particle
+     6. sampleGlyphTargets     - turns rendered text into target points
+     7. Particle                - the particles that become "राधा"
+     8. AudioManager           - dual-element crossfade looping audio
+     9. AnimationController    - owns the canvas, the update/draw loop,
+                                  spawning, resize and visibility
+    10. bootstrap              - wires DOM events to everything above
+   ===================================================================== */
+
+
+/* ------------------------------------------------------------------ */
+/* 1. CONFIGURATION                                                    */
+/* ------------------------------------------------------------------ */
+const CONFIG = {
+  text: 'राधा',
+  fontStack: "'Noto Sans Devanagari','Noto Sans','Mangal','Nirmala UI',sans-serif",
+
+  // --- Spawn / overall flow timing ---
+  spawnDurationMs: 5200,   // time over which all particles are released
+  startDelayMs: 150,       // brief pause after tap before the stream begins
+
+  // --- Falling phase motion ---
+  fallSpeedMin: 220,           // px/sec, downward
+  fallSpeedMax: 380,
+  driftSpeedMin: 90,           // px/sec, leftward drift
+  driftSpeedMax: 170,
+  turbulenceAmount: 38,        // px/sec sideways wobble amplitude
+  turbulenceFreqMin: 0.6,
+  turbulenceFreqMax: 1.4,
+
+  // --- Seeking / attraction phase ---
+  attractionEase: 5.2,         // higher = snappier pull toward target
+  arriveThreshold: 1.4,        // px distance counted as "arrived"
+  seekTriggerBandRatio: 0.34,  // particles start seeking once they fall this far down the screen
+
+  // --- Assembled / breathing phase ---
+  breatheSpeed: 0.55,          // Hz
+  breatheAmount: 2.2,          // px radial wobble once assembled
+  sparkleChancePerSec: 0.05,   // probability per particle per second of a sparkle flash
+  sparkleBoost: 1.9,
+  sparkleDecay: 4.5,
+
+  // --- Visuals ---
+  particleSizeMin: 1.3,
+  particleSizeMax: 3.1,
+  particleGlow: 9,
+  colors: ['#FFD54F', '#FFC04D', '#FF8FB3', '#C9A6FF', '#FFF4D6'],
+  starColors: ['#FFFFFF', '#E7D9FF', '#FFE6B0'],
+
+  // --- Performance scaling, keyed by device tier ---
+  particleBudget: { low: 1400, mid: 2600, high: 4200 },
+  starBudgetPerMP: { low: 55, mid: 90, high: 130 }, // stars per megapixel of screen area
+  dprCap: { low: 1.5, mid: 2, high: 2.5 },
+
+  // --- Background ---
+  bgHueDriftSpeed: 0.015,
+
+  debug: false // set true to show the FPS counter
+};
+
+
+/* ------------------------------------------------------------------ */
+/* 2. UTILITY / MATH HELPERS                                          */
+/* ------------------------------------------------------------------ */
+const Util = {
+  lerp(a, b, t){ return a + (b - a) * t; },
+
+  clamp(v, min, max){ return v < min ? min : (v > max ? max : v); },
+
+  randRange(min, max){ return min + Math.random() * (max - min); },
+
+  pick(arr){ return arr[Math.floor(Math.random() * arr.length)]; },
+
+  // Cheap layered-sine "noise" — not true Perlin noise, but more than
+  // enough to make falling particles wobble organically instead of
+  // moving in a perfectly straight line.
+  noise(t, seed){
+    return Math.sin(t * 1.00 + seed) * 0.5 +
+           Math.sin(t * 2.13 + seed * 1.7) * 0.3 +
+           Math.sin(t * 4.07 + seed * 0.3) * 0.2;
+  }
+};
+
+
+/* ------------------------------------------------------------------ */
+/* 3. STORAGE — safe localStorage wrapper                             */
+/*    Falls back to an in-memory object if localStorage throws        */
+/*    (some sandboxed/preview environments block it entirely).        */
+/* ------------------------------------------------------------------ */
+const Storage = (function(){
+  let memory = {};
+  let available = true;
+
+  try {
+    const testKey = '__radha_test__';
+    window.localStorage.setItem(testKey, '1');
+    window.localStorage.removeItem(testKey);
+  } catch (e){
+    available = false;
+  }
+
+  return {
+    get(key, fallback){
+      try {
+        if (available){
+          const v = window.localStorage.getItem(key);
+          return v === null ? fallback : JSON.parse(v);
+        }
+      } catch (e){ /* fall through to memory */ }
+      return (key in memory) ? memory[key] : fallback;
+    },
+    set(key, value){
+      try {
+        if (available){
+          window.localStorage.setItem(key, JSON.stringify(value));
+          return;
+        }
+      } catch (e){ /* fall through to memory */ }
+      memory[key] = value;
+    }
+  };
+})();
+
+
+/* ------------------------------------------------------------------ */
+/* 4. DEVICE PERFORMANCE TIER                                         */
+/*    A rough heuristic used only to scale particle/star counts so    */
+/*    the animation stays smooth on cheaper Android hardware.         */
+/* ------------------------------------------------------------------ */
+function detectPerformanceTier(){
+  const cores = navigator.hardwareConcurrency || 4;
+  const mem = navigator.deviceMemory || 4; // not available on all platforms
+  const area = window.innerWidth * window.innerHeight;
+
+  let score = 0;
+  score += cores >= 8 ? 2 : (cores >= 4 ? 1 : 0);
+  score += mem >= 6 ? 2 : (mem >= 3 ? 1 : 0);
+  score += area <= 1200 * 2000 ? 1 : 0; // smaller screens are cheaper to fill
+
+  if (score >= 4) return 'high';
+  if (score >= 2) return 'mid';
+  return 'low';
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 5. STAR — background starfield                                     */
+/* ------------------------------------------------------------------ */
+class Star {
+  constructor(width, height){
+    this.reset(width, height, true);
+  }
+
+  reset(width, height, randomY){
+    this.x = Math.random() * width;
+    this.y = randomY ? Math.random() * height : -2;
+    this.radius = Util.randRange(0.4, 1.8);
+    this.baseAlpha = Util.randRange(0.25, 0.95);
+    this.twinkleSpeed = Util.randRange(0.4, 1.6);
+    this.twinklePhase = Math.random() * Math.PI * 2;
+    this.driftSpeed = Util.randRange(2, 8); // slow downward parallax drift
+    this.color = Util.pick(CONFIG.starColors);
+  }
+
+  update(dt, time, width, height){
+    this.y += this.driftSpeed * dt;
+    if (this.y > height + 4) this.reset(width, height, false);
+    this.twinklePhase += dt * this.twinkleSpeed;
+  }
+
+  draw(ctx){
+    const alpha = this.baseAlpha * (0.55 + 0.45 * Math.sin(this.twinklePhase));
+    ctx.globalAlpha = Util.clamp(alpha, 0, 1);
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 6. GLYPH TARGET SAMPLER                                            */
+/*    Renders the word onto an offscreen canvas at the largest size   */
+/*    that fits, then samples its filled pixels as particle targets.  */
+/* ------------------------------------------------------------------ */
+function sampleGlyphTargets(width, height, desiredCount){
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext('2d');
+
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+
+  // Shrink the font until the text fits comfortably within the canvas.
+  let fontSize = Math.floor(height * 0.6);
+  let measured;
+  do {
+    octx.font = `bold ${fontSize}px ${CONFIG.fontStack}`;
+    measured = octx.measureText(CONFIG.text).width;
+    if (measured > width * 0.84) fontSize -= 4;
+  } while (measured > width * 0.84 && fontSize > 10);
+
+  octx.clearRect(0, 0, width, height);
+  octx.fillStyle = '#ffffff';
+  octx.font = `bold ${fontSize}px ${CONFIG.fontStack}`;
+  octx.fillText(CONFIG.text, width / 2, height / 2);
+
+  const data = octx.getImageData(0, 0, width, height).data;
+
+  // Collect every pixel belonging to the glyph (using a small stride for
+  // performance), then shuffle and trim down to the particle budget.
+  const points = [];
+  const stride = 2;
+  for (let y = 0; y < height; y += stride){
+    for (let x = 0; x < width; x += stride){
+      const idx = (y * width + x) * 4;
+      if (data[idx + 3] > 120) points.push({ x, y });
+    }
+  }
+
+  // Fisher-Yates shuffle so the slice below is an unbiased random sample.
+  for (let i = points.length - 1; i > 0; i--){
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = points[i];
+    points[i] = points[j];
+    points[j] = tmp;
+  }
+
+  return points.length <= desiredCount ? points : points.slice(0, desiredCount);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 7. PARTICLE                                                        */
+/* ------------------------------------------------------------------ */
+const PHASE = { FALLING: 'falling', SEEKING: 'seeking', ASSEMBLED: 'assembled' };
+
+class Particle {
+  constructor(target, width, height){
+    this.target = target;
+    this.phase = PHASE.FALLING;
+
+    // Spawn above the top edge, biased toward the right side, so the
+    // overall flow reads as "falling down and sweeping left".
+    this.x = Util.randRange(width * 0.45, width * 1.25);
+    this.y = Util.randRange(-height * 0.5, -10);
+
+    this.fallSpeed = Util.randRange(CONFIG.fallSpeedMin, CONFIG.fallSpeedMax);
+    this.driftSpeed = Util.randRange(CONFIG.driftSpeedMin, CONFIG.driftSpeedMax);
+    this.turbFreq = Util.randRange(CONFIG.turbulenceFreqMin, CONFIG.turbulenceFreqMax);
+    this.turbSeed = Math.random() * Math.PI * 2;
+
+    this.size = Util.randRange(CONFIG.particleSizeMin, CONFIG.particleSizeMax);
+    this.color = Util.pick(CONFIG.colors);
+
+    this.alpha = 0;
+    this.sparkle = 0;
+    this.breathePhase = Math.random() * Math.PI * 2;
+    this.breatheJitter = Util.randRange(0.7, 1.3);
+  }
+
+  update(dt, time, height){
+    if (this.alpha < 1) this.alpha = Util.clamp(this.alpha + dt * 2.2, 0, 1);
+
+    if (this.phase === PHASE.FALLING){
+      this.y += this.fallSpeed * dt;
+      this.x -= this.driftSpeed * dt;
+      this.x += Util.noise(time * this.turbFreq, this.turbSeed) * CONFIG.turbulenceAmount * dt;
+
+      if (this.y > height * CONFIG.seekTriggerBandRatio) this.phase = PHASE.SEEKING;
+      return;
+    }
+
+    if (this.phase === PHASE.SEEKING){
+      const dx = this.target.x - this.x;
+      const dy = this.target.y - this.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+
+      // Exponential-decay style pull: strong while far, gentle near the
+      // target, so particles settle instead of overshooting and bouncing.
+      const pull = 1 - Math.exp(-CONFIG.attractionEase * dt);
+      this.x += dx * pull;
+      this.y += dy * pull;
+
+      if (d < CONFIG.arriveThreshold){
+        this.x = this.target.x;
+        this.y = this.target.y;
+        this.phase = PHASE.ASSEMBLED;
+      }
+      return;
+    }
+
+    // ASSEMBLED — gentle breathing wobble + occasional sparkle flash.
+    this.breathePhase += dt * CONFIG.breatheSpeed * Math.PI * 2;
+    if (this.sparkle > 0){
+      this.sparkle = Util.clamp(this.sparkle - dt * CONFIG.sparkleDecay, 0, 4);
+    } else if (Math.random() < CONFIG.sparkleChancePerSec * dt){
+      this.sparkle = CONFIG.sparkleBoost;
+    }
+  }
+
+  draw(ctx){
+    let drawX = this.x, drawY = this.y;
+    let glowBoost = 1;
+
+    if (this.phase === PHASE.ASSEMBLED){
+      const wobble = Math.sin(this.breathePhase) * CONFIG.breatheAmount * this.breatheJitter;
+      drawX += wobble * 0.4;
+      drawY += wobble * 0.4;
+      glowBoost = 1 + this.sparkle;
+    }
+
+    ctx.globalAlpha = this.alpha;
+    ctx.shadowBlur = CONFIG.particleGlow * glowBoost;
+    ctx.shadowColor = this.color;
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(
+      drawX, drawY,
+      this.size * (this.phase === PHASE.ASSEMBLED ? Math.min(glowBoost, 1.8) : 1),
+      0, Math.PI * 2
+    );
+    ctx.fill();
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 8. AUDIO MANAGER                                                   */
+/*    Two identical <audio> elements crossfaded into each other just  */
+/*    before the loop point, to avoid the click/gap a single looping  */
+/*    element almost always has at the seam.                          */
+/* ------------------------------------------------------------------ */
+class AudioManager {
+  constructor(idA, idB){
+    this.elA = document.getElementById(idA);
+    this.elB = document.getElementById(idB);
+    this.elA.loop = false;
+    this.elB.loop = false;
+
+    this.ctx = null;
+    this.gainA = null;
+    this.gainB = null;
+    this.masterGain = null;
+
+    this.active = null;          // 'A' | 'B'
+    this.started = false;
+    this.crossfadeWindow = 1.2;  // seconds before the end to begin crossfading
+    this.fadeInDuration = 1.6;
+
+    this.muted = Storage.get('radha_muted', false);
+    this.userVolume = 0.85;
+  }
+
+  /** Must be called from inside a user-gesture handler (the tap on the
+   *  start overlay) — mobile browsers/WebViews block audio otherwise. */
+  async start(){
+    if (this.started) return;
+    this.started = true;
+
+    try {
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioContextCtor();
+
+      const sourceA = this.ctx.createMediaElementSource(this.elA);
+      const sourceB = this.ctx.createMediaElementSource(this.elB);
+      this.gainA = this.ctx.createGain();
+      this.gainB = this.ctx.createGain();
+      this.masterGain = this.ctx.createGain();
+
+      sourceA.connect(this.gainA).connect(this.masterGain);
+      sourceB.connect(this.gainB).connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
+
+      this.gainA.gain.value = 0;
+      this.gainB.gain.value = 0;
+      this.masterGain.gain.value = this.muted ? 0 : this.userVolume;
+
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+
+      this.elA.currentTime = 0;
+      await this.elA.play();
+      this.active = 'A';
+
+      const now = this.ctx.currentTime;
+      this.gainA.gain.setValueAtTime(0, now);
+      this.gainA.gain.linearRampToValueAtTime(1, now + this.fadeInDuration);
+
+      this._watchForLoopEnd();
+    } catch (err){
+      // If autoplay/codec support fails, fail silently — the visual
+      // animation should never be blocked by an audio error.
+      console.warn('RadhaAudio: could not start audio', err);
+    }
+  }
+
+  _watchForLoopEnd(){
+    const check = () => {
+      if (!this.started) return;
+
+      const playingEl = this.active === 'A' ? this.elA : this.elB;
+      const nextEl = this.active === 'A' ? this.elB : this.elA;
+      const playingGain = this.active === 'A' ? this.gainA : this.gainB;
+      const nextGain = this.active === 'A' ? this.gainB : this.gainA;
+
+      if (playingEl.duration && !isNaN(playingEl.duration)){
+        const remaining = playingEl.duration - playingEl.currentTime;
+
+        if (remaining <= this.crossfa
